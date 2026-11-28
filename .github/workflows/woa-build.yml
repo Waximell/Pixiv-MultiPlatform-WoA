@@ -1,5 +1,6 @@
 # WoA (Windows on ARM64) 便携包构建
 # 只产出「app 目录 + zip」，不产出 MSI / x64。见仓库根目录 WoA交接说明.md。
+# 所有脚本步骤统一用 pwsh 7（shell: pwsh），不要退回 Windows PowerShell 5.1。
 name: WoA Build
 
 on:
@@ -23,22 +24,22 @@ jobs:
     runs-on: windows-11-arm
     permissions:
       contents: read
-    defaults:
-      run:
-        shell: pwsh
 
     steps:
       - uses: actions/checkout@v4
 
       - name: 运行环境诊断
+        shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          "pwsh: $($PSVersionTable.PSVersion)"
           "OS: $([Environment]::OSVersion.VersionString)"
           "PROCESSOR_ARCHITECTURE: $env:PROCESSOR_ARCHITECTURE"
           "ANDROID_HOME: $env:ANDROID_HOME"
           "ANDROID_SDK_ROOT: $env:ANDROID_SDK_ROOT"
           "JAVA_HOME: $env:JAVA_HOME"
-          Get-Command java,cargo,rustc,rustup,git -ErrorAction SilentlyContinue |
-            Select-Object Name,Source | Format-Table -AutoSize | Out-String | Write-Host
+          Get-Command java, cargo, rustc, rustup, git -ErrorAction SilentlyContinue |
+            Select-Object Name, Source | Format-Table -AutoSize | Out-String | Write-Host
           if (Test-Path 'C:\Program Files\Microsoft Visual Studio') {
             Get-ChildItem 'C:\Program Files\Microsoft Visual Studio' | Select-Object Name
           }
@@ -55,7 +56,9 @@ jobs:
         # 上游靠 windows-latest 镜像预装，我们只能自己装。
         # 注意：写死 cmdline-tools 版本号会让工具太旧、看不到新发布的平台包，
         # 所以从官方仓库索引里解析当前最新版本。
+        shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $sdk = 'C:\android-sdk'
           $sdkmanager = Join-Path $sdk 'cmdline-tools\latest\bin\sdkmanager.bat'
 
@@ -120,12 +123,16 @@ jobs:
           architecture: 'aarch64'
 
       - name: 安装 Rust 1.95.0
+        shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
             throw 'runner 上找不到 rustup，需要改用其他 Rust 安装步骤'
           }
           rustup toolchain install 1.95.0 --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw "rustup install 失败: exit=$LASTEXITCODE" }
           rustup default 1.95.0
+          if ($LASTEXITCODE -ne 0) { throw "rustup default 失败: exit=$LASTEXITCODE" }
           rustc --version
           cargo --version
 
@@ -136,6 +143,7 @@ jobs:
         # androidx.sqlite:sqlite-bundled 只带 x64 的 sqliteJni.dll，WoA 无法加载。
         # 这里用官方 SQLite amalgamation + androidx 自己的 JNI 绑定源码，
         # 在 runner 上原生编译（cl.exe 走 arm64 工具链），产物是原生 ARM64 DLL。
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $work = Join-Path $env:RUNNER_TEMP 'sqlite-native'
@@ -241,7 +249,9 @@ jobs:
           if ($machine -ne 0xAA64) { throw "sqliteJni.dll 不是 ARM64（Machine=0x$('{0:X4}' -f $machine)）" }
 
       - name: 解析版本名
+        shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $v = '${{ inputs.version }}'
           if ($v) {
             "APP_VERSION_NAME=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
@@ -251,13 +261,17 @@ jobs:
           }
 
       - name: 构建 app 目录（createReleaseDistributable）
+        shell: pwsh
         run: |
-          $gradleArgs = @('createReleaseDistributable', '--stacktrace', '--no-daemon')
-          ./gradlew.bat @gradleArgs
+          $ErrorActionPreference = 'Stop'
+          & ./gradlew.bat createReleaseDistributable --stacktrace --no-daemon
+          if ($LASTEXITCODE -ne 0) { throw "Gradle 构建失败: exit=$LASTEXITCODE" }
         timeout-minutes: 60
 
       - name: 校验 Rust 原生库为 ARM64
+        shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           function Get-PeMachine([string]$Path) {
             if (-not (Test-Path $Path)) { throw "缺少文件: $Path" }
             $fs = [System.IO.File]::OpenRead($Path)
@@ -287,9 +301,10 @@ jobs:
           if ($failed) { throw '有原生库不是 ARM64，产物会混入 x64 模拟' }
 
       - name: 安装 sqliteJni.dll 到应用运行时并冒烟验证
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          # 一律用绝对路径：相对路径传给 & 时 PowerShell 会当成命令名去自动加载模块
+
           $app = (Resolve-Path 'composeApp/build/compose/binaries/main-release/app/Pixiv-MultiPlatform').Path
           $runtimeBin = Join-Path $app 'runtime\bin'
           if (-not (Test-Path $runtimeBin)) {
@@ -299,42 +314,50 @@ jobs:
               Select-Object -First 30 FullName | Out-String | Write-Host
             throw "找不到运行时目录: $runtimeBin（jpackage 布局变了？按上面列出的结构再定位）"
           }
-          $javaExe = Join-Path $runtimeBin 'java.exe'
-          if (-not (Test-Path $javaExe)) {
-            "runtime\bin 内容："
-            Get-ChildItem $runtimeBin | Select-Object Name | Out-String -Width 200 | Write-Host
-            $found = Get-ChildItem $app -Recurse -Filter java.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($found) { $javaExe = $found.FullName } else { throw "找不到 java.exe: $javaExe" }
-          }
-          "使用 java: $javaExe"
 
+          # jpackage 的 app image 用 --strip-native-commands 生成：runtime\bin 里只有 jvm.dll 等，
+          # 没有 java.exe / javaw.exe。所以冒烟测试用 runner 的 JDK 25 跑（见下），
+          # 靠系统属性 androidx.sqlite.driver.bundled.path 把 DLL 目录指过去。
           # androidx 的加载顺序里有一条是 java.home/bin/sqliteJni.dll，
-          # 便携版的 java.home 就是 app/runtime，所以放这里即可，源码零改动。
-          $dll = Join-Path $env:RUNNER_TEMP 'sqlite-native\sqliteJni.dll'
-          Copy-Item $dll (Join-Path $runtimeBin 'sqliteJni.dll') -Force
-          "已安装: $runtimeBin\sqliteJni.dll"
+          # 而便携版运行时的 java.home 就是 app\runtime，所以 DLL 必须放在这里。
+          $dllSrc = Join-Path $env:RUNNER_TEMP 'sqlite-native\sqliteJni.dll'
+          $dllDst = Join-Path $runtimeBin 'sqliteJni.dll'
+          Copy-Item $dllSrc $dllDst -Force
+          "已安装: $dllDst ($('{0:N0}' -f ((Get-Item $dllDst).Length / 1KB)) KB)"
 
-          # 用应用自带的 java + 应用自己的 jar 真正加载一次：
-          # JNI_OnLoad 会在这里把原生方法注册到 androidx 的类上，注册失败会抛错。
+          $javaExe = Join-Path $env:JAVA_HOME 'bin\java.exe'
+          $javacExe = Join-Path $env:JAVA_HOME 'bin\javac.exe'
+          foreach ($exe in @($javaExe, $javacExe)) {
+            if (-not (Test-Path $exe)) { throw "找不到 JDK 可执行文件: $exe" }
+          }
+
+          # 真正加载一次：JNI_OnLoad 会把原生方法注册到 app jar 里的 androidx 类上，
+          # 注册失败会在这里抛错；再反射调一个原生方法，确认原生侧确实跑起来了。
           $javaSrc = Join-Path $env:RUNNER_TEMP 'SqliteSmoke.java'
-          @'
+          $javaCode = @'
           public class SqliteSmoke {
               public static void main(String[] args) throws Exception {
-                  String home = System.getProperty("java.home");
-                  java.io.File dll = new java.io.File(home, "bin/sqliteJni.dll");
-                  System.out.println("java.home = " + home);
-                  System.out.println("native    = " + dll + " (exists=" + dll.exists() + ")");
+                  String dir = System.getProperty("androidx.sqlite.driver.bundled.path");
+                  System.out.println("bundled.path = " + dir);
+                  java.io.File dll = new java.io.File(dir, "sqliteJni.dll");
                   if (!dll.exists()) {
-                      throw new IllegalStateException("sqliteJni.dll 不在 java.home/bin 下");
+                      throw new IllegalStateException("sqliteJni.dll 不在 " + dir);
                   }
                   System.load(dll.getCanonicalPath());
-                  System.out.println("OK: System.load 成功，JNI_OnLoad 已完成原生方法注册");
+                  System.out.println("System.load 成功");
+                  Class<?> driverKt = Class.forName("androidx.sqlite.driver.bundled.BundledSQLiteDriverKt");
+                  int threadsafe = (Integer) driverKt.getMethod("nativeThreadSafeMode").invoke(null);
+                  System.out.println("sqlite3_threadsafe() = " + threadsafe);
+                  if (threadsafe < 1) {
+                      throw new IllegalStateException("原生库返回值异常: " + threadsafe);
+                  }
+                  System.out.println("OK: 原生库已加载，JNI_OnLoad 注册的原生方法可调用");
               }
           }
-          '@ | Set-Content -Path $javaSrc -Encoding utf8
+          '@
+          Set-Content -Path $javaSrc -Encoding utf8 -Value $javaCode.Trim()
 
-          $jarItems = Get-ChildItem $app -Recurse -Filter *.jar | ForEach-Object FullName
-          $cp = $jarItems -join ';'
+          $jarItems = @(Get-ChildItem $app -Recurse -Filter *.jar | ForEach-Object FullName)
           "classpath 条目数: $($jarItems.Count)"
           if ($jarItems.Count -lt 2) {
             "app 目录结构："
@@ -342,18 +365,20 @@ jobs:
               Out-String -Width 300 | Write-Host
             throw "应用 jar 没找到，无法验证 JNI 注册"
           }
+          $cp = $jarItems -join ';'
 
-          # 先编译再运行（比单文件源码模式更可预测，类加载器路径更接近真实启动）
           $classes = Join-Path $env:RUNNER_TEMP 'sqlite-smoke-classes'
           New-Item -ItemType Directory -Force -Path $classes | Out-Null
-          & (Join-Path $env:JAVA_HOME 'bin\javac.exe') -cp $cp -d $classes $javaSrc
+          & $javacExe -cp $cp -d $classes $javaSrc
           if ($LASTEXITCODE -ne 0) { throw '冒烟测试的 javac 编译失败' }
 
-          & $javaExe -cp "$classes;$cp" SqliteSmoke
+          & $javaExe "-Dandroidx.sqlite.driver.bundled.path=$($env:RUNNER_TEMP)\sqlite-native" -cp "$classes;$cp" SqliteSmoke
           if ($LASTEXITCODE -ne 0) { throw "sqliteJni.dll 加载失败，不产出 zip" }
 
       - name: 打包 windows-arm64.zip
+        shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $app = 'composeApp/build/compose/binaries/main-release/app/Pixiv-MultiPlatform'
           if (-not (Test-Path $app)) { throw "找不到构建产物目录: $app" }
           "app 目录大小: {0:N1} MB" -f ((Get-ChildItem $app -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
