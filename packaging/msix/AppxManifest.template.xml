@@ -37,11 +37,12 @@
   </Resources>
 
   <Applications>
+    <!-- 桌面应用用经典写法：EntryPoint=Windows.FullTrustApplication。
+         不要同时写 uap10:RuntimeBehavior="win32App"——makeappx 会报 0x80080204
+         "Application with RuntimeBehavior value win32App must not declare EntryPoint"。 -->
     <Application Id="App"
                  Executable="Pixiv-MultiPlatform.exe"
-                 EntryPoint="Windows.FullTrustApplication"
-                 uap10:TrustLevel="mediumIL"
-                 uap10:RuntimeBehavior="win32App">
+                 EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
           DisplayName="{{DISPLAYNAME}}"
           Description="{{DESCRIPTION}}"

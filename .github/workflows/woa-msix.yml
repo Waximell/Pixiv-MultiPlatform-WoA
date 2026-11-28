@@ -6,10 +6,19 @@
 # 所有脚本步骤统一用 pwsh 7（shell: pwsh）。
 name: WoA MSIX
 
+# 两种触发方式：
+#   1) WF1 成功后自动接力；
+#   2) workflow_dispatch 手动跑，并指定一个已有的 WoA Build run id —— 复用它的 zip 与版本号，
+#      不必重跑 WF1（改 MSIX 打包脚本时特别有用）。
 on:
   workflow_run:
     workflows: ["WoA Build"]
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: '要复用的 WoA Build run id（从 Actions 页面 URL 里取数字）'
+        required: true
 
 permissions:
   contents: write
@@ -24,25 +33,29 @@ env:
 
 jobs:
   msix:
-    # 上游构建失败时不用往下走。
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    # 自动接力时要求 WF1 成功；手动触发时由人自己负责。
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: windows-11-arm
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       MSIX_PFX_PASSWORD: ${{ secrets.MSIX_PFX_PASSWORD }}
 
     steps:
-      - name: 检出触发本次构建的提交
+      - name: 检出代码（拿打包脚本）
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          # 自动接力：检触发那次 WF1 的提交；手动触发：检当前分支最新提交。
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: 读取 WF1 的版本元数据
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $runId = '${{ github.event.workflow_run.id }}'
+          $runId = '${{ inputs.build_run_id }}'
+          if (-not $runId) { $runId = '${{ github.event.workflow_run.id }}' }
+          if (-not $runId) { throw '拿不到 WoA Build 的 run id' }
           "WF1 run: $runId"
+          "WF1_RUN_ID=$runId" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           gh run download $runId -n build-meta -D meta
           if ($LASTEXITCODE -ne 0) { throw "下载 build-meta 失败（exit $LASTEXITCODE）" }
           $m = Get-Content (Join-Path 'meta' 'woa-meta.json') -Raw | ConvertFrom-Json
@@ -74,7 +87,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          gh run download '${{ github.event.workflow_run.id }}' -n windows-arm64 -D dl/a64
+          gh run download $env:WF1_RUN_ID -n windows-arm64 -D dl/a64
           if ($LASTEXITCODE -ne 0) { throw "下载 WF1 产物失败（exit $LASTEXITCODE）" }
           Get-ChildItem dl/a64 | Select-Object Name, Length | Format-Table -AutoSize
 
@@ -138,7 +151,7 @@ jobs:
           gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
             "release $tag 不存在，先创建 draft"
-            gh release create $tag --draft --title $tag --target '${{ github.event.workflow_run.head_sha }}'
+            gh release create $tag --draft --title $tag --target '${{ github.event.workflow_run.head_sha || github.sha }}'
             if ($LASTEXITCODE -ne 0) { throw "创建 release 失败（exit $LASTEXITCODE）" }
           }
           gh release upload $tag out/*.msix --clobber
