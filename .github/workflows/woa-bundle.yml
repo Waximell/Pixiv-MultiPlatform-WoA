@@ -21,7 +21,9 @@ concurrency:
 jobs:
   bundle:
     if: ${{ github.event.workflow_run.conclusion == 'success' }}
-    runs-on: windows-11-arm
+    # 组 bundle 只是把两个 .msix 拼起来，同样不需要 arm64；
+    # makeappx 是 x64 程序，放 x64 镜像上原生跑最稳。
+    runs-on: windows-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       MSIX_PFX_PASSWORD: ${{ secrets.MSIX_PFX_PASSWORD }}

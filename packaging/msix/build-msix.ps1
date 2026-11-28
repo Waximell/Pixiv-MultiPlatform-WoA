@@ -128,8 +128,12 @@ Write-Host "   Identity: $Identity / $Version / $Arch / $Publisher"
 # resources.pri（任务栏与开始菜单的图标查找依赖它；缺了通常能装但图标会掉回默认）
 try {
     $makePri = Find-SdkTool 'makepri.exe'
-    & $makePri new /pr $stage /cf (Join-Path $PSScriptRoot 'priconfig.xml') /of (Join-Path $stage 'resources.pri') /in $Identity /o 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) { Write-Warning "makepri 退出码 $LASTEXITCODE，resources.pri 可能没生成" }
+    $priLog = & $makePri new /pr $stage /cf (Join-Path $PSScriptRoot 'priconfig.xml') /of (Join-Path $stage 'resources.pri') /in $Identity /o 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "makepri 退出码 $LASTEXITCODE，resources.pri 可能没生成"
+        # 把工具的原始输出打出来：失败原因（参数不对 / 模拟层跑不动 / 权限）全靠它定位
+        $priLog | Select-Object -Last 20 | ForEach-Object { Write-Host "     makepri> $_" }
+    }
     elseif (-not (Test-Path (Join-Path $stage 'resources.pri'))) { Write-Warning 'resources.pri 没生成（makepri 没报错？）' }
     else { Write-Host "   resources.pri: $('{0:N0}' -f ((Get-Item (Join-Path $stage 'resources.pri')).Length)) B" }
 } catch {

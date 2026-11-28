@@ -35,7 +35,10 @@ jobs:
   msix:
     # 自动接力时要求 WF1 成功；手动触发时由人自己负责。
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
-    runs-on: windows-11-arm
+    # 打包不需要 arm64：makeappx / makepri / signtool 都是 x64 程序，
+    # 在 ARM runner 上要靠模拟层跑（实测 makepri 直接以 0xDEADBEEF 退出），
+    # 所以这里用成熟的 x64 镜像。arm64 只留给真正编译二进制那一步。
+    runs-on: windows-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       MSIX_PFX_PASSWORD: ${{ secrets.MSIX_PFX_PASSWORD }}

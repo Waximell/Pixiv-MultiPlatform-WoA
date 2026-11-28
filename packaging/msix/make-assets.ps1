@@ -54,6 +54,14 @@ foreach ($base in @(@{Name = 'Square44x44Logo'; Size = 44 }, @{Name = 'Square150
     }
 }
 
+# 无 qualifier 的基名文件：manifest 里直接引用的就是这两个名字，
+# makeappx 打包时会按字面检查文件是否存在，缺了直接报
+#   "The file name "Assets\Square150x150Logo.png" ... doesn't exist in the package"
+# 系统在运行时才会按 scale/targetsize 挑更合适的变体，基名这份是保底。
+foreach ($base in @(@{Name = 'Square44x44Logo'; Size = 44 }, @{Name = 'Square150x150Logo'; Size = 150 }, @{Name = 'Square71x71Logo'; Size = 71 })) {
+    Save-Resized -Image $src -Size $base.Size -Path (Join-Path $OutDir "$($base.Name).png")
+}
+
 # targetsize 组：任务栏 / 开始菜单
 foreach ($ts in @(16, 24, 32, 48, 256)) {
     Save-Resized -Image $src -Size $ts -Path (Join-Path $OutDir "Square44x44Logo.targetsize-$ts.png")
