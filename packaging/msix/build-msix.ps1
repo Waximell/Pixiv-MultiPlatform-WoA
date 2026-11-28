@@ -87,26 +87,61 @@ $manifest = $manifest.Replace('{{ARCH}}', $Arch)
 Set-Content -Path (Join-Path $stage 'AppxManifest.xml') -Value $manifest -Encoding utf8 -NoNewline
 Write-Host "   Identity: $Identity / $Version / $Arch / $Publisher"
 
-# resources.pri（任务栏与开始菜单的图标查找依赖它；缺了通常能装但图标会掉回默认）
+# resources.pri（任务栏 / 开始菜单找 targetsize 与 altform 图标全靠它）
+#
+# 这里不再用仓库里手写的 priconfig.xml：手写版在 CI 上被 makepri 判为无效
+#   PRI175: 0xdef00501 - Initializing Indexer
+#   PRI223: 0xdef00501 - Schema Validation Failed. Required attribute 'name' is missing.
+# makepri 自带的 createconfig 生成的配置一定是它自己认可的，所以现场生成一份。
+# 生成失败才退回仓库里那份，并明确告警（缺 resources.pri 时图标会掉回基名图）。
+function Invoke-PriTool {
+    param([string]$Exe, [string[]]$Arguments, [string]$LogTag)
+    $outFile = Join-Path $env:TEMP "$LogTag.out.txt"
+    $errFile = Join-Path $env:TEMP "$LogTag.err.txt"
+    # 用 Start-Process 重定向：pwsh 7 对未重定向的 native 调用抛
+    # "StandardOutputEncoding is only supported when standard output is redirected"。
+    $proc = Start-Process -FilePath $Exe -ArgumentList $Arguments -NoNewWindow -Wait -PassThru `
+        -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+    return [pscustomobject]@{
+        ExitCode = $proc.ExitCode
+        Output   = @(Get-Content $outFile, $errFile -ErrorAction SilentlyContinue | Select-Object -Last 20)
+    }
+}
+
+$priCreated = $false
 try {
     $makePri = Find-SdkTool 'makepri.exe'
-    # 用 Start-Process 重定向到文件，而不是 "& exe ... 2>&1"：
-    # PowerShell 7 在未重定向 stdout 的 native 调用上会抛
-    # "StandardOutputEncoding is only supported when standard output is redirected"。
-    $priOut = Join-Path $env:TEMP 'makepri.out.txt'
-    $priErr = Join-Path $env:TEMP 'makepri.err.txt'
-    $priArgs = @('new', '/pr', $stage, '/cf', (Join-Path $PSScriptRoot 'priconfig.xml'), '/of', (Join-Path $stage 'resources.pri'), '/in', $Identity, '/o')
-    $priProc = Start-Process -FilePath $makePri -ArgumentList $priArgs -NoNewWindow -Wait -PassThru -RedirectStandardOutput $priOut -RedirectStandardError $priErr
-    if ($priProc.ExitCode -ne 0) {
-        Write-Warning "makepri 退出码 $($priProc.ExitCode)，resources.pri 可能没生成"
-        Get-Content $priOut, $priErr -ErrorAction SilentlyContinue | Select-Object -Last 20 | ForEach-Object { Write-Host "     makepri> $_" }
+    Write-Host "   makepri: $makePri"
+
+    $genCfg = Join-Path $env:TEMP 'priconfig.generated.xml'
+    if (Test-Path $genCfg) { Remove-Item $genCfg -Force }
+    $gen = Invoke-PriTool -Exe $makePri -Arguments @('createconfig', '/cf', $genCfg, '/dq', 'en-US', '/o') -LogTag 'makepri-createconfig'
+    if ($gen.ExitCode -ne 0 -or -not (Test-Path $genCfg)) {
+        Write-Warning "makepri createconfig 失败（exit $($gen.ExitCode)），退回仓库里的 priconfig.xml"
+        $gen.Output | ForEach-Object { Write-Host "     createconfig> $_" }
+        $cfg = Join-Path $PSScriptRoot 'priconfig.xml'
+    } else {
+        $cfg = $genCfg
     }
-    elseif (-not (Test-Path (Join-Path $stage 'resources.pri'))) { Write-Warning 'resources.pri 没生成（makepri 没报错？）' }
-    else { Write-Host "   resources.pri: $('{0:N0}' -f ((Get-Item (Join-Path $stage 'resources.pri')).Length)) B" }
+
+    $priFile = Join-Path $stage 'resources.pri'
+    $res = Invoke-PriTool -Exe $makePri -Arguments @('new', '/pr', $stage, '/cf', $cfg, '/of', $priFile, '/in', $Identity, '/o') -LogTag 'makepri-new'
+    if ($res.ExitCode -ne 0) {
+        Write-Warning "makepri new 退出码 $($res.ExitCode)，resources.pri 没生成"
+        $res.Output | ForEach-Object { Write-Host "     makepri> $_" }
+    } elseif (-not (Test-Path $priFile)) {
+        Write-Warning 'resources.pri 没生成（makepri 没报错？）'
+    } else {
+        $priCreated = $true
+        Write-Host "   resources.pri: $('{0:N0}' -f ((Get-Item $priFile).Length)) B"
+    }
 } catch {
     Write-Warning "跳过 resources.pri：$_"
 }
 
+if (-not $priCreated) {
+    Write-Warning 'resources.pri 缺失：任务栏/开始菜单图标可能退回基名图（44/150），其余功能不受影响'
+}
 # 打包
 $makeAppx = Find-SdkTool 'makeappx.exe'
 if (-not $OutputPath.EndsWith('.msix')) { throw "OutputPath 必须以 .msix 结尾: $OutputPath" }
