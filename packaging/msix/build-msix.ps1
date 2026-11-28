@@ -47,9 +47,15 @@ function Find-SdkTool {
         (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin')
     ) | Where-Object { $_ -and (Test-Path $_) }
 
+    # 工具目录按架构分：x64 宿主只能用 x64 的 exe，ARM64 宿主两种都能跑（x64 走模拟层）。
+    # 以前固定先找 arm64，在 x64 runner 上就会拿到 arm64 版 makeappx，
+    # 报 "The specified executable is not a valid application for this OS platform"。
+    $hostArch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+    $archOrder = if ($hostArch -eq 'arm64') { @('arm64', 'x64') } else { @('x64') }
+
     $candidates = @()
     foreach ($root in $roots) {
-        foreach ($archDir in @('arm64', 'x64')) {
+        foreach ($archDir in $archOrder) {
             $candidates += Get-ChildItem -Path $root -Directory -ErrorAction SilentlyContinue |
                 Sort-Object Name -Descending |
                 ForEach-Object { Join-Path $_.FullName "$archDir\$Name" }
@@ -128,11 +134,16 @@ Write-Host "   Identity: $Identity / $Version / $Arch / $Publisher"
 # resources.pri（任务栏与开始菜单的图标查找依赖它；缺了通常能装但图标会掉回默认）
 try {
     $makePri = Find-SdkTool 'makepri.exe'
-    $priLog = & $makePri new /pr $stage /cf (Join-Path $PSScriptRoot 'priconfig.xml') /of (Join-Path $stage 'resources.pri') /in $Identity /o 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning "makepri 退出码 $LASTEXITCODE，resources.pri 可能没生成"
-        # 把工具的原始输出打出来：失败原因（参数不对 / 模拟层跑不动 / 权限）全靠它定位
-        $priLog | Select-Object -Last 20 | ForEach-Object { Write-Host "     makepri> $_" }
+    # 用 Start-Process 重定向到文件，而不是 "& exe ... 2>&1"：
+    # PowerShell 7 在未重定向 stdout 的 native 调用上会抛
+    # "StandardOutputEncoding is only supported when standard output is redirected"。
+    $priOut = Join-Path $env:TEMP 'makepri.out.txt'
+    $priErr = Join-Path $env:TEMP 'makepri.err.txt'
+    $priArgs = @('new', '/pr', $stage, '/cf', (Join-Path $PSScriptRoot 'priconfig.xml'), '/of', (Join-Path $stage 'resources.pri'), '/in', $Identity, '/o')
+    $priProc = Start-Process -FilePath $makePri -ArgumentList $priArgs -NoNewWindow -Wait -PassThru -RedirectStandardOutput $priOut -RedirectStandardError $priErr
+    if ($priProc.ExitCode -ne 0) {
+        Write-Warning "makepri 退出码 $($priProc.ExitCode)，resources.pri 可能没生成"
+        Get-Content $priOut, $priErr -ErrorAction SilentlyContinue | Select-Object -Last 20 | ForEach-Object { Write-Host "     makepri> $_" }
     }
     elseif (-not (Test-Path (Join-Path $stage 'resources.pri'))) { Write-Warning 'resources.pri 没生成（makepri 没报错？）' }
     else { Write-Host "   resources.pri: $('{0:N0}' -f ((Get-Item (Join-Path $stage 'resources.pri')).Length)) B" }
