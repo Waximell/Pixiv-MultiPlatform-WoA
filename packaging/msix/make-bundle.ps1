@@ -18,27 +18,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-function Find-SdkTool {
-    param([string]$Name)
-
-    $roots = @(
-        (Join-Path ${env:ProgramFiles} 'Windows Kits\10\bin'),
-        (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin')
-    ) | Where-Object { $_ -and (Test-Path $_) }
-
-    $candidates = @()
-    foreach ($root in $roots) {
-        foreach ($archDir in @('arm64', 'x64')) {
-            $candidates += Get-ChildItem -Path $root -Directory -ErrorAction SilentlyContinue |
-                Sort-Object Name -Descending |
-                ForEach-Object { Join-Path $_.FullName "$archDir\$Name" }
-        }
-    }
-    foreach ($c in $candidates) { if (Test-Path $c) { return (Resolve-Path $c).Path } }
-    $cmd = Get-Command $Name -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
-    throw "找不到 $Name。搜索过的位置：`n  " + ($candidates -join "`n  ")
-}
+. (Join-Path $PSScriptRoot 'sdk-tools.ps1')
 
 $PackageDir = (Resolve-Path $PackageDir).Path
 $pkgs = @(Get-ChildItem $PackageDir -Filter *.msix)

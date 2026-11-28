@@ -5,10 +5,19 @@
 # release notes 留空，由用户自己写。
 name: WoA Bundle
 
+# 两种触发方式：
+#   1) WF2 成功后自动接力；
+#   2) workflow_dispatch 手动跑，指定一个已有的 WoA MSIX run id 取版本号
+#      （两个 MSIX 是从 release 里下的，所以不必重跑 WF2 的打包）。
 on:
   workflow_run:
     workflows: ["WoA MSIX"]
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      msix_run_id:
+        description: '要复用其版本号的 WoA MSIX run id'
+        required: true
 
 permissions:
   contents: write
@@ -20,7 +29,7 @@ concurrency:
 
 jobs:
   bundle:
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
     # 组 bundle 只是把两个 .msix 拼起来，同样不需要 arm64；
     # makeappx 是 x64 程序，放 x64 镜像上原生跑最稳。
     runs-on: windows-latest
@@ -32,13 +41,17 @@ jobs:
       - name: 检出代码（拿打包脚本）
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: 读取版本元数据
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          gh run download '${{ github.event.workflow_run.id }}' -n build-meta -D meta
+          $runId = '${{ inputs.msix_run_id }}'
+          if (-not $runId) { $runId = '${{ github.event.workflow_run.id }}' }
+          if (-not $runId) { throw '拿不到 WoA MSIX 的 run id' }
+          "WF2 run: $runId"
+          gh run download $runId -n build-meta -D meta
           if ($LASTEXITCODE -ne 0) { throw "下载 build-meta 失败（exit $LASTEXITCODE）" }
           $m = Get-Content (Join-Path 'meta' 'woa-meta.json') -Raw | ConvertFrom-Json
           "版本: $($m.versionName) / release=$($m.releaseTag)"
