@@ -1,7 +1,13 @@
-# WoA (Windows on ARM64) 便携包构建
-# 只产出「app 目录 + zip」，不产出 MSI / x64。见仓库根目录 WoA交接说明.md。
+# WoA (Windows on ARM64) 便携包构建（流水线第一段）
+# 产出 windows-arm64.zip，并把它放进 draft release；随后由 WoA MSIX → WoA Bundle 接力。
+# 不产出 MSI / x64 二进制。见仓库根目录 WoA交接说明.md。
 # 所有脚本步骤统一用 pwsh 7（shell: pwsh），不要退回 Windows PowerShell 5.1。
 name: WoA Build
+
+# 版本对齐上游最新 release（1.8.8），避免 app 内检查更新提示"有新版本"。
+env:
+  APP_VERSION_NAME: v1.8.8
+  RELEASE_TAG: 1.8.8-WoA
 
 on:
   push:
@@ -23,7 +29,7 @@ jobs:
     # 公开仓库的 windows-11-arm runner 免费；私有仓库不可用。
     runs-on: windows-11-arm
     permissions:
-      contents: read
+      contents: write
 
     steps:
       - uses: actions/checkout@v4
@@ -431,3 +437,22 @@ jobs:
           path: composeApp/build/compose/binaries/main-release/proguard/mapping.txt
           if-no-files-found: warn
           retention-days: 14
+      # 流水线第一段：把 zip 放进 draft release，等 WF2/WF3 往里补 MSIX 与 bundle。
+      - name: 建 draft release 并上传 zip
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:RELEASE_TAG
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            "release $tag 不存在，创建 draft"
+            gh release create $tag --draft --title $tag --target $env:GITHUB_SHA
+            if ($LASTEXITCODE -ne 0) { throw "创建 release 失败（exit $LASTEXITCODE）" }
+          } else {
+            "release $tag 已存在，更新资产"
+          }
+          gh release upload $tag windows-arm64.zip --clobber
+          if ($LASTEXITCODE -ne 0) { throw "上传 zip 失败（exit $LASTEXITCODE）" }
+          gh release view $tag --json tagName,isDraft,assets --jq '.tagName + " draft=" + (.isDraft|tostring), (.assets[] | "  " + .name + "  " + (.size|tostring))'

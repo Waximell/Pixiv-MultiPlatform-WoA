@@ -16,3 +16,8 @@ captures
 !*.xcodeproj/project.xcworkspace/
 !*.xcworkspace/contents.xcworkspacedata
 **/xcshareddata/WorkspaceSettings.xcsettings
+
+# MSIX 签名材料：私钥绝不入库（走 GitHub Secrets）
+*.pfx
+packaging/msix/out/
+

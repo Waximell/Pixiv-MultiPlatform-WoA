@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- makepri new 的最小配置：把 Assets\ 下的 qualifier 文件索引进 resources.pri。 -->
+<resources targetOsVersion="10.0.0" majorVersion="1">
+  <index root="\" startIndexAt="Assets\">
+    <default>
+      <qualifier value="zh-CN"/>
+      <qualifier value="scale-100"/>
+    </default>
+    <indexer-config type="folder" foldernameAsQualifier="true" filenameAsQualifier="true" qualifierDelimiter="."/>
+    <indexer-config type="resw" convertDotsToSlashes="true" initialPath=""/>
+    <indexer-config type="resjson" initialPath=""/>
+    <indexer-config type="PRI"/>
+  </index>
+</resources>

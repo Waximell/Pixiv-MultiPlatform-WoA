@@ -1,0 +1,92 @@
+# 第三阶段：把 WF2 产出的两个 MSIX 组成 .msixbundle，并发布 release。
+# 最终的 release 里应当有 4 个资产：
+#   windows-arm64.zip（WF1）、arm64.msix + x64.msix（WF2）、.msixbundle（本 WF）
+# release notes 留空，由用户自己写。
+name: WoA Bundle
+
+on:
+  workflow_run:
+    workflows: ["WoA MSIX"]
+    types: [completed]
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: woa-bundle
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: 1.8.8-WoA
+
+jobs:
+  bundle:
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    runs-on: windows-11-arm
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      MSIX_PFX_PASSWORD: ${{ secrets.MSIX_PFX_PASSWORD }}
+
+    steps:
+      - name: 检出代码（拿打包脚本）
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: 准备签名密钥
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.MSIX_PFX_BASE64 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:PFX_B64)) { throw '缺少 secret MSIX_PFX_BASE64' }
+          if ([string]::IsNullOrWhiteSpace($env:MSIX_PFX_PASSWORD)) { throw '缺少 secret MSIX_PFX_PASSWORD' }
+          $out = Join-Path $env:RUNNER_TEMP 'pixez-woa.pfx'
+          [IO.File]::WriteAllBytes($out, [Convert]::FromBase64String($env:PFX_B64))
+          "PFX_PATH=$out" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: 从 release 取回两个 MSIX
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release download $env:RELEASE_TAG -p '*.msix' -D pkgs --clobber
+          if ($LASTEXITCODE -ne 0) { throw "从 release 下载 MSIX 失败（exit $LASTEXITCODE）" }
+          $files = @(Get-ChildItem pkgs -Filter *.msix)
+          "取到 $($files.Count) 个 MSIX"
+          $files | ForEach-Object { "  {0}  {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+          if ($files.Count -lt 2) { throw "MSIX 不足两个，无法组 bundle" }
+
+      - name: 组 bundle 并签名
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./packaging/msix/make-bundle.ps1 `
+            -PackageDir pkgs `
+            -OutputPath (Join-Path $PWD 'out/Pixiv-MultiPlatform-1.8.8.msixbundle') `
+            -PfxPath $env:PFX_PATH `
+            -PfxPassword $env:MSIX_PFX_PASSWORD
+          if ($LASTEXITCODE -ne 0) { throw "bundle 失败（exit $LASTEXITCODE）" }
+
+      - name: 上传 bundle 并发布 release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:RELEASE_TAG
+          gh release upload $tag out/*.msixbundle --clobber
+          if ($LASTEXITCODE -ne 0) { throw "上传 bundle 失败（exit $LASTEXITCODE）" }
+
+          # notes 不写：保持空，由用户自己补。
+          $id = gh api "repos/${{ github.repository }}/releases/tags/$tag" --jq '.id'
+          if ($LASTEXITCODE -ne 0) { throw "查询 release 失败（exit $LASTEXITCODE）" }
+          gh api -X PATCH "repos/${{ github.repository }}/releases/$id" -F draft=false | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "发布 release 失败（exit $LASTEXITCODE）" }
+
+          gh release view $tag --json tagName,isDraft,assets --jq '.tagName + " draft=" + (.isDraft|tostring), (.assets[] | "  " + .name + "  " + (.size|tostring))'
+
+      - name: 清理临时证书
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:PFX_PATH -and (Test-Path $env:PFX_PATH)) { Remove-Item $env:PFX_PATH -Force }
+          '临时证书已删除'

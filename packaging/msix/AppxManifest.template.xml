@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  模板：由 packaging/msix/build-msix.ps1 替换 {{占位符}} 后写进包根目录。
+
+  几点约束（MSIX 校验很硬，写错了 makeappx 直接拒绝或安装时报 0x80073CF3）：
+  - Identity/Publisher 必须与签名证书的 Subject 完全一致，这里是 "CN=Waximell, C=CN"。
+  - Version 必须是四段数字（1.8.8.0），不能带字母。
+  - a64 与 x64 两个包的 Name / Publisher / Version 必须完全相同，只有 ProcessorArchitecture 不同，
+    否则 .msixbundle 组装不起来。
+  - EntryPoint="Windows.FullTrustApplication" + rescap:runFullTrust 是桌面应用进 MSIX 的必要条件。
+-->
+<Package
+    xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+    xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+    xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+    xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+    IgnorableNamespaces="uap uap10 rescap">
+
+  <Identity Name="{{IDENTITY}}"
+            Publisher="{{PUBLISHER}}"
+            Version="{{VERSION}}"
+            ProcessorArchitecture="{{ARCH}}" />
+
+  <Properties>
+    <DisplayName>{{DISPLAYNAME}}</DisplayName>
+    <PublisherDisplayName>{{PUBLISHER_DISPLAY}}</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="zh-CN" />
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Applications>
+    <Application Id="App"
+                 Executable="Pixiv-MultiPlatform.exe"
+                 EntryPoint="Windows.FullTrustApplication"
+                 uap10:TrustLevel="mediumIL"
+                 uap10:RuntimeBehavior="win32App">
+      <uap:VisualElements
+          DisplayName="{{DISPLAYNAME}}"
+          Description="{{DESCRIPTION}}"
+          BackgroundColor="transparent"
+          Square150x150Logo="Assets\Square150x150Logo.png"
+          Square44x44Logo="Assets\Square44x44Logo.png" />
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>
