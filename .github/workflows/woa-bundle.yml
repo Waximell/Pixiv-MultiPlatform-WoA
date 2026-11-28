@@ -1,4 +1,5 @@
 # 第三阶段：把 WF2 产出的两个 MSIX 组成 .msixbundle，并发布 release。
+# 版本号从 WF2 转交的 build-meta 读，不写死。
 # 最终的 release 里应当有 4 个资产：
 #   windows-arm64.zip（WF1）、arm64.msix + x64.msix（WF2）、.msixbundle（本 WF）
 # release notes 留空，由用户自己写。
@@ -17,9 +18,6 @@ concurrency:
   group: woa-bundle
   cancel-in-progress: false
 
-env:
-  RELEASE_TAG: 1.8.8-WoA
-
 jobs:
   bundle:
     if: ${{ github.event.workflow_run.conclusion == 'success' }}
@@ -33,6 +31,17 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: 读取版本元数据
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh run download '${{ github.event.workflow_run.id }}' -n build-meta -D meta
+          if ($LASTEXITCODE -ne 0) { throw "下载 build-meta 失败（exit $LASTEXITCODE）" }
+          $m = Get-Content (Join-Path 'meta' 'woa-meta.json') -Raw | ConvertFrom-Json
+          "版本: $($m.versionName) / release=$($m.releaseTag)"
+          "RELEASE_TAG=$($m.releaseTag)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "APP_VER=$($m.versionName.TrimStart('v'))" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
       - name: 准备签名密钥
         shell: pwsh
@@ -55,15 +64,16 @@ jobs:
           $files = @(Get-ChildItem pkgs -Filter *.msix)
           "取到 $($files.Count) 个 MSIX"
           $files | ForEach-Object { "  {0}  {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
-          if ($files.Count -lt 2) { throw "MSIX 不足两个，无法组 bundle" }
+          if ($files.Count -lt 2) { throw 'MSIX 不足两个，无法组 bundle' }
 
       - name: 组 bundle 并签名
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path out | Out-Null
           & ./packaging/msix/make-bundle.ps1 `
             -PackageDir pkgs `
-            -OutputPath (Join-Path $PWD 'out/Pixiv-MultiPlatform-1.8.8.msixbundle') `
+            -OutputPath (Join-Path $PWD "out/Pixiv-MultiPlatform-$($env:APP_VER).msixbundle") `
             -PfxPath $env:PFX_PATH `
             -PfxPassword $env:MSIX_PFX_PASSWORD
           if ($LASTEXITCODE -ne 0) { throw "bundle 失败（exit $LASTEXITCODE）" }

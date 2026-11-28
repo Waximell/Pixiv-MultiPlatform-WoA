@@ -1,8 +1,9 @@
 # 第二阶段：把两个「松散 zip」打成 MSIX。
 #   - arm64：WF1（WoA Build）产出的 windows-arm64.zip
-#   - x64  ：上游 release 里的 windows.zip
+#   - x64  ：上游同版本 release 里的 windows.zip
+# 版本号不写死：从 WF1 的 build-meta 工件里读（WF1 会解析上游最新 release）。
 # 完成后把两个 .msix 传进同一个 draft release，并触发 WF3（WoA Bundle）。
-# 所有脚本步骤统一 use pwsh 7（shell: pwsh）。
+# 所有脚本步骤统一用 pwsh 7（shell: pwsh）。
 name: WoA MSIX
 
 on:
@@ -19,10 +20,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RELEASE_TAG: 1.8.8-WoA
-  MSIX_VERSION: 1.8.8.0
   UPSTREAM_REPO: magic-cucumber/Pixiv-MultiPlatform
-  UPSTREAM_TAG: v1.8.8
 
 jobs:
   msix:
@@ -38,6 +36,21 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: 读取 WF1 的版本元数据
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $runId = '${{ github.event.workflow_run.id }}'
+          "WF1 run: $runId"
+          gh run download $runId -n build-meta -D meta
+          if ($LASTEXITCODE -ne 0) { throw "下载 build-meta 失败（exit $LASTEXITCODE）" }
+          $m = Get-Content (Join-Path 'meta' 'woa-meta.json') -Raw | ConvertFrom-Json
+          "版本: $($m.versionName) / msix=$($m.msixVersion) / release=$($m.releaseTag) / upstream=$($m.upstreamTag)"
+          "RELEASE_TAG=$($m.releaseTag)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "MSIX_VERSION=$($m.msixVersion)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "UPSTREAM_TAG=$($m.upstreamTag)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "APP_VER=$($m.versionName.TrimStart('v'))" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
       - name: 检查签名密钥是否就绪
         shell: pwsh
@@ -61,9 +74,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $runId = '${{ github.event.workflow_run.id }}'
-          "WF1 run: $runId"
-          gh run download $runId -n windows-arm64 -D dl/a64
+          gh run download '${{ github.event.workflow_run.id }}' -n windows-arm64 -D dl/a64
           if ($LASTEXITCODE -ne 0) { throw "下载 WF1 产物失败（exit $LASTEXITCODE）" }
           Get-ChildItem dl/a64 | Select-Object Name, Length | Format-Table -AutoSize
 
@@ -72,7 +83,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           gh release download $env:UPSTREAM_TAG -R $env:UPSTREAM_REPO -p windows.zip -D dl/x64 --clobber
-          if ($LASTEXITCODE -ne 0) { throw "下载上游 windows.zip 失败（exit $LASTEXITCODE）" }
+          if ($LASTEXITCODE -ne 0) { throw "下载上游 windows.zip（$env:UPSTREAM_TAG）失败（exit $LASTEXITCODE）" }
           Get-ChildItem dl/x64 | Select-Object Name, Length | Format-Table -AutoSize
 
       - name: 解压两个 zip
@@ -88,7 +99,6 @@ jobs:
               throw "$($dir.FullName) 里没有 Pixiv-MultiPlatform.exe（布局变了？）"
             }
             "$arch app dir: $($dir.FullName)"
-            "$arch 顶层内容: " + ((Get-ChildItem $dir.FullName | Select-Object -ExpandProperty Name) -join ', ')
           }
 
       - name: 打包 arm64 MSIX
@@ -96,11 +106,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $appDir = (Get-ChildItem 'dl/a64/expanded' -Directory | Select-Object -First 1).FullName
+          New-Item -ItemType Directory -Force -Path out | Out-Null
           & ./packaging/msix/build-msix.ps1 `
             -AppDir $appDir `
             -Arch arm64 `
             -Version $env:MSIX_VERSION `
-            -OutputPath (Join-Path $PWD 'out/Pixiv-MultiPlatform-1.8.8-arm64.msix') `
+            -OutputPath (Join-Path $PWD "out/Pixiv-MultiPlatform-$($env:APP_VER)-arm64.msix") `
             -PfxPath $env:PFX_PATH `
             -PfxPassword $env:MSIX_PFX_PASSWORD
           if ($LASTEXITCODE -ne 0) { throw "arm64 MSIX 打包失败（exit $LASTEXITCODE）" }
@@ -114,7 +125,7 @@ jobs:
             -AppDir $appDir `
             -Arch x64 `
             -Version $env:MSIX_VERSION `
-            -OutputPath (Join-Path $PWD 'out/Pixiv-MultiPlatform-1.8.8-x64.msix') `
+            -OutputPath (Join-Path $PWD "out/Pixiv-MultiPlatform-$($env:APP_VER)-x64.msix") `
             -PfxPath $env:PFX_PATH `
             -PfxPassword $env:MSIX_PFX_PASSWORD
           if ($LASTEXITCODE -ne 0) { throw "x64 MSIX 打包失败（exit $LASTEXITCODE）" }
@@ -146,5 +157,13 @@ jobs:
         with:
           name: msix-packages
           path: out/*.msix
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: 传递版本元数据给 WF3
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-meta
+          path: meta/woa-meta.json
           if-no-files-found: error
           retention-days: 14

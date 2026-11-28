@@ -4,11 +4,6 @@
 # 所有脚本步骤统一用 pwsh 7（shell: pwsh），不要退回 Windows PowerShell 5.1。
 name: WoA Build
 
-# 版本对齐上游最新 release（1.8.8），避免 app 内检查更新提示"有新版本"。
-env:
-  APP_VERSION_NAME: v1.8.8
-  RELEASE_TAG: 1.8.8-WoA
-
 on:
   push:
     branches:
@@ -254,17 +249,54 @@ jobs:
           "PE Machine = 0x{0:X4}" -f $machine
           if ($machine -ne 0xAA64) { throw "sqliteJni.dll 不是 ARM64（Machine=0x$('{0:X4}' -f $machine)）" }
 
-      - name: 解析版本名
+      - name: 解析版本号（上游最新 release 优先）
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $v = '${{ inputs.version }}'
-          if ($v) {
-            "APP_VERSION_NAME=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-            "使用 workflow_dispatch 输入的版本号: $v"
+          $upstreamRepo = 'magic-cucumber/Pixiv-MultiPlatform'
+
+          # 优先级：手动输入的 version > 上游最新 release 的 tag > gradle.properties
+          # 用上游最新 release，是因为上游发版时用 tag 覆盖 APP_VERSION_NAME，
+          # 而仓库里的 gradle.properties 往往还停在上一个版本。
+          $ver = '${{ inputs.version }}'
+          if ($ver) {
+            "使用 workflow_dispatch 输入的版本号: $ver"
           } else {
-            "未输入版本号，沿用 gradle.properties 里的 APP_VERSION_NAME"
+            $tag = gh release view --repo $upstreamRepo --json tagName --jq '.tagName' 2>$null
+            if ($LASTEXITCODE -eq 0 -and $tag) {
+              $ver = $tag
+              "取到上游最新 release: $ver"
+            }
           }
+          if (-not $ver) {
+            $hit = Select-String -Path 'gradle.properties' -Pattern '^APP_VERSION_NAME=(.+)$'
+            $ver = $hit.Matches[0].Groups[1].Value.Trim()
+            Write-Warning "没取到上游版本，回退 gradle.properties: $ver"
+          }
+          if ($ver -notmatch '^v?\d+\.\d+\.\d+$') { throw "版本号不合规（应形如 v1.8.9）: $ver" }
+          $ver = $ver.TrimStart('v')
+
+          $msix = "$ver.0"
+          $rel = "$ver-WoA"
+          "APP_VERSION_NAME=v$ver" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "MSIX_VERSION=$msix" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "RELEASE_TAG=$rel" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "UPSTREAM_TAG=v$ver" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+          @{ versionName = "v$ver"; msixVersion = $msix; releaseTag = $rel; upstreamTag = "v$ver" } |
+            ConvertTo-Json | Set-Content -Path 'woa-meta.json' -Encoding utf8
+          "版本: app=v$ver / msix=$msix / release=$rel"
+          Get-Content 'woa-meta.json'
+
+      - name: 上传版本元数据（供 WF2 / WF3 读取）
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-meta
+          path: woa-meta.json
+          if-no-files-found: error
+          retention-days: 14
 
       - name: 构建 app 目录（createReleaseDistributable）
         shell: pwsh
