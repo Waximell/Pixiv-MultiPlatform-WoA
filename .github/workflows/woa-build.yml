@@ -334,24 +334,54 @@ jobs:
           # 真正加载一次：JNI_OnLoad 会把原生方法注册到 app jar 里的 androidx 类上，
           # 注册失败会在这里抛错；再反射调一个原生方法，确认原生侧确实跑起来了。
           $javaSrc = Join-Path $env:RUNNER_TEMP 'SqliteSmoke.java'
+          # 注意：输出一律用 ASCII，runner 控制台是 GBK 代码页，中文会被吃成 "??"，
+          # 上一轮就在这里把 "System.load 成功" 显示成了 "System.load ??"。
           $javaCode = @'
           public class SqliteSmoke {
+              static void dumpMethods(Class<?> c) {
+                  for (java.lang.reflect.Method m : c.getDeclaredMethods()) {
+                      System.out.println("  declared: " + m);
+                  }
+              }
+
               public static void main(String[] args) throws Exception {
                   String dir = System.getProperty("androidx.sqlite.driver.bundled.path");
-                  System.out.println("bundled.path = " + dir);
+                  System.out.println("[info] bundled.path = " + dir);
+                  if (dir == null) {
+                      throw new IllegalStateException("system property androidx.sqlite.driver.bundled.path is not set");
+                  }
                   java.io.File dll = new java.io.File(dir, "sqliteJni.dll");
                   if (!dll.exists()) {
-                      throw new IllegalStateException("sqliteJni.dll 不在 " + dir);
+                      throw new IllegalStateException("sqliteJni.dll not found in " + dir);
                   }
+                  System.out.println("[info] dll = " + dll.getCanonicalPath() + " (" + dll.length() + " bytes)");
                   System.load(dll.getCanonicalPath());
-                  System.out.println("System.load 成功");
+                  System.out.println("[ok] System.load returned: JNI_OnLoad accepted, natives registered");
+
                   Class<?> driverKt = Class.forName("androidx.sqlite.driver.bundled.BundledSQLiteDriverKt");
-                  int threadsafe = (Integer) driverKt.getMethod("nativeThreadSafeMode").invoke(null);
-                  System.out.println("sqlite3_threadsafe() = " + threadsafe);
-                  if (threadsafe < 1) {
-                      throw new IllegalStateException("原生库返回值异常: " + threadsafe);
+                  // androidx 里这些 external fun 是 private 的，getMethod() 只找 public，必须用 getDeclaredMethod。
+                  java.lang.reflect.Method m;
+                  try {
+                      m = driverKt.getDeclaredMethod("nativeThreadSafeMode");
+                  } catch (NoSuchMethodException e) {
+                      System.out.println("[fail] nativeThreadSafeMode not declared on " + driverKt.getName());
+                      dumpMethods(driverKt);
+                      throw e;
                   }
-                  System.out.println("OK: 原生库已加载，JNI_OnLoad 注册的原生方法可调用");
+                  m.setAccessible(true);
+                  int threadsafe;
+                  try {
+                      threadsafe = (Integer) m.invoke(null);
+                  } catch (java.lang.reflect.InvocationTargetException e) {
+                      System.out.println("[fail] native call threw: " + e.getCause());
+                      e.getCause().printStackTrace(System.out);
+                      throw e;
+                  }
+                  System.out.println("[ok] sqlite3_threadsafe() = " + threadsafe);
+                  if (threadsafe < 1) {
+                      throw new IllegalStateException("unexpected threadsafe mode: " + threadsafe);
+                  }
+                  System.out.println("[ok] native library loaded and callable");
               }
           }
           '@
