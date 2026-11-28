@@ -210,20 +210,17 @@ kotlin {
         val desktopMain by getting
         desktopMain.dependencies {
             implementation(compose.desktop.currentOs)
-            implementation(
-                when {
-                    System.getProperty("os.name").startsWith("Windows") -> libs.wvbridge.platform.windows
-
-                    System.getProperty("os.name").startsWith("Linux") -> libs.wvbridge.platform.linux
-
-                    System.getProperty("os.name").startsWith("Mac") && System.getProperty("os.arch") in setOf("aarch64", "arm64") -> libs.wvbridge.platform.macos
-
-                    else -> error(
-                        "Unsupported desktop runtime for wvbridge: " +
-                            "${System.getProperty("os.name")} ${System.getProperty("os.arch")}",
-                    )
-                },
-            )
+            // WoA fork: wvbridge 的 windows 平台资源包只内含 x64 的 wvbridge.dll，浏览器登录已置灰，
+            // 因此 Windows（含 arm64）不再引入；linux / macOS 维持上游行为。
+            run {
+                val desktopOsName = System.getProperty("os.name")
+                val desktopArch = System.getProperty("os.arch")
+                if (desktopOsName.startsWith("Linux")) {
+                    implementation(libs.wvbridge.platform.linux)
+                } else if (desktopOsName.startsWith("Mac") && desktopArch in setOf("aarch64", "arm64")) {
+                    implementation(libs.wvbridge.platform.macos)
+                }
+            }
             implementation(libs.kotlinx.coroutines.swing)
             implementation(libs.ktor.client.okhttp)
             implementation(libs.okhttp.dnsoverhttps)

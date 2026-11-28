@@ -7,7 +7,7 @@ androidx-lifecycle = "2.10.0"
 arrow = "2.2.3"
 chip-textfield = "0.7.2-alpha01"
 coil = "3.5.0"
-compose-multiplatform = "1.12.0-beta01"
+compose-multiplatform = "1.12.2"
 compose-settings = "3.1.0"
 filekitCompose = "0.13.0"
 kermit = "2.1.0"
@@ -91,7 +91,6 @@ telephoto-zoomable = { module = "me.saket.telephoto:zoomable", version.ref = "te
 wvbridge-core = { module = "top.kagg886.wvbridge:core", version.ref = "wvbridge-common" }
 wvbridge-platform-linux = { module = "top.kagg886.wvbridge:platform-linux", version.ref = "wvbridge-platform" }
 wvbridge-platform-macos = { module = "top.kagg886.wvbridge:platform-macos", version.ref = "wvbridge-platform" }
-wvbridge-platform-windows = { module = "top.kagg886.wvbridge:platform-windows", version.ref = "wvbridge-platform" }
 
 [plugins]
 aboutlibrariesPlugin = { id = "com.mikepenz.aboutlibraries.plugin", version.ref = "aboutlibraries" }

@@ -80,7 +80,9 @@ private fun WaitLoginContent(a: LoginViewState, model: LoginScreenViewModel) {
                     },
                     subTitle = {},
                     confirmButton = {
+                        // WoA 便携版：不提供浏览器登录（wvbridge 无 arm64 原生库），只保留 Token 登录。
                         Button(
+                            enabled = false,
                             onClick = {
                                 model.selectLoginType(LoginType.BrowserLogin)
                             },
