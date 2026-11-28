@@ -102,9 +102,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "上传 bundle 失败（exit $LASTEXITCODE）" }
 
           # notes 不写：保持空，由用户自己补。
-          $id = gh api "repos/${{ github.repository }}/releases/tags/$tag" --jq '.id'
-          if ($LASTEXITCODE -ne 0) { throw "查询 release 失败（exit $LASTEXITCODE）" }
-          gh api -X PATCH "repos/${{ github.repository }}/releases/$id" -F draft=false | Out-Null
+          # 注意：草稿状态的 release 用 /releases/tags/{tag} 查会 404（GitHub 的接口就是这样），
+          # 所以这里交给 gh release edit 去转正，它内部按 id 走。
+          gh release edit $tag --draft=false
           if ($LASTEXITCODE -ne 0) { throw "发布 release 失败（exit $LASTEXITCODE）" }
 
           gh release view $tag --json tagName,isDraft,assets --jq '.tagName + " draft=" + (.isDraft|tostring), (.assets[] | "  " + .name + "  " + (.size|tostring))'
