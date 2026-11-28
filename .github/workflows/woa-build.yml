@@ -4,14 +4,12 @@
 # 所有脚本步骤统一用 pwsh 7（shell: pwsh），不要退回 Windows PowerShell 5.1。
 name: WoA Build
 
+# 只在手动触发时运行：普通提交（改 README、改代码）不会自动开构建。
 on:
-  push:
-    branches:
-      - master
   workflow_dispatch:
     inputs:
       version:
-        description: '版本名（必须形如 v1.8.7；留空则用 gradle.properties 里的 APP_VERSION_NAME）'
+        description: '版本名（必须形如 v1.8.8；留空则自动取上游最新 release）'
         required: false
         default: ''
 
