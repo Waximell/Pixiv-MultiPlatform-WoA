@@ -29,56 +29,8 @@ Add-Type -AssemblyName System.Drawing
 $Source = (Resolve-Path $Source).Path
 if (-not (Test-Path $OutDir)) { New-Item -ItemType Directory -Force -Path $OutDir | Out-Null }
 
-$srcRaw = [System.Drawing.Image]::FromFile($Source)
-Write-Host "源图: $Source ($($srcRaw.Width)x$($srcRaw.Height))"
-
-# 源图是圆角形状，四角的 alpha=0。MSIX 的磁贴/开始菜单图标如果带透明边，
-# Windows 会把整张图按比例缩小画在中间，看起来四周留了一圈空白。
-# 所以先把透明像素按"主体色"填平（等于把图标放到 100%），再缩放。
-function Get-FlattenedIcon {
-    param([System.Drawing.Image]$Image)
-
-    $bmp = New-Object System.Drawing.Bitmap($Image.Width, $Image.Height, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.DrawImage($Image, 0, 0, $Image.Width, $Image.Height)
-    $g.Dispose()
-
-    # 取主体色：统计不透明像素里出现最多的颜色（粗略量化到 8 级，避免渐变把计数摊薄）
-    $counts = @{}
-    for ($y = 0; $y -lt $bmp.Height; $y += 3) {
-        for ($x = 0; $x -lt $bmp.Width; $x += 3) {
-            $c = $bmp.GetPixel($x, $y)
-            if ($c.A -lt 200) { continue }
-            $key = '{0},{1},{2}' -f ($c.R -band 0xF8), ($c.G -band 0xF8), ($c.B -band 0xF8)
-            if ($counts.ContainsKey($key)) { $counts[$key]++ } else { $counts[$key] = 1 }
-        }
-    }
-    $top = $counts.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1
-    $parts = $top.Key -split ','
-    $bg = [System.Drawing.Color]::FromArgb(255, [int]$parts[0], [int]$parts[1], [int]$parts[2])
-    Write-Host "主体色: R=$($bg.R) G=$($bg.G) B=$($bg.B)（$($top.Value) 个采样像素）"
-    $script:FlattenBgColor = $bg
-
-    for ($y = 0; $y -lt $bmp.Height; $y++) {
-        for ($x = 0; $x -lt $bmp.Width; $x++) {
-            $c = $bmp.GetPixel($x, $y)
-            if ($c.A -eq 255) { continue }
-            # 半透明像素与主体色做 alpha 合成，全透明直接填主体色
-            $a = $c.A / 255.0
-            $r = [int][Math]::Round($c.R * $a + $bg.R * (1 - $a))
-            $gg = [int][Math]::Round($c.G * $a + $bg.G * (1 - $a))
-            $b = [int][Math]::Round($c.B * $a + $bg.B * (1 - $a))
-            $bmp.SetPixel($x, $y, [System.Drawing.Color]::FromArgb(255, $r, $gg, $b))
-        }
-    }
-    return $bmp
-}
-
-$src = Get-FlattenedIcon -Image $srcRaw
-$script:BgColor = $script:FlattenBgColor
-$srcRaw.Dispose()
-Write-Host "已填平透明边：$($src.Width)x$($src.Height)，四周不再有透明像素"
-
+$src = [System.Drawing.Image]::FromFile($Source)
+Write-Host "源图: $Source ($($src.Width)x$($src.Height))"
 function Save-Resized {
     param([System.Drawing.Image]$Image, [int]$Size, [string]$Path)
     $bmp = New-Object System.Drawing.Bitmap $Size, $Size
@@ -86,21 +38,13 @@ function Save-Resized {
     $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
     $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
     $g.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
-    # 背景用主体色而不是透明：缩小采样时边缘像素会和背景混合，
-    # 用透明背景就会在四周留下一圈半透明的毛边。
-    $g.Clear($script:BgColor)
+    # 保留原图的透明角（圆角形状），只保证画面撑满四边：
+    # 源图本身四周没有空白，缩放后图像边缘直接贴到画布边界。
+    # 只做高质量缩放，不改动图形本身：原图的透明角、边缘的抗锯齿一律照原样保留，
+    # 尽可能少改动上游素材。
+    $g.Clear([System.Drawing.Color]::Transparent)
     $g.DrawImage($Image, 0, 0, $Size, $Size)
     $g.Dispose()
-
-    # 兜底：把任何残留的半透明像素压成不透明（Alpha 强制 255），
-    # 保证磁贴图标四周一个透明像素都没有。
-    for ($y = 0; $y -lt $Size; $y++) {
-        for ($x = 0; $x -lt $Size; $x++) {
-            $c2 = $bmp.GetPixel($x, $y)
-            if ($c2.A -ne 255) { $bmp.SetPixel($x, $y, [System.Drawing.Color]::FromArgb(255, $c2.R, $c2.G, $c2.B)) }
-        }
-    }
-
     $bmp.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
     $bmp.Dispose()
 }
