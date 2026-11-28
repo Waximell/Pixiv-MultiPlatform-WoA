@@ -47,19 +47,36 @@ jobs:
         uses: actions/cache@v4
         with:
           path: C:\android-sdk
-          key: android-sdk-arm64-platform37-buildtools37-v1
+          key: android-sdk-arm64-v2
 
       - name: 安装 Android SDK
         # windows-11-arm 镜像不带 Android SDK；桌面产物虽然不编 Android 代码，
         # 但 KMP 里 com.android.library 插件在配置阶段就要能定位 SDK。
-        # 上游靠 windows-latest 镜像预装，我们只能自己装；已缓存则跳过下载。
+        # 上游靠 windows-latest 镜像预装，我们只能自己装。
+        # 注意：写死 cmdline-tools 版本号会让工具太旧、看不到新发布的平台包，
+        # 所以从官方仓库索引里解析当前最新版本。
         run: |
           $sdk = 'C:\android-sdk'
           $sdkmanager = Join-Path $sdk 'cmdline-tools\latest\bin\sdkmanager.bat'
+
           if (Test-Path $sdkmanager) {
             "命中 SDK 缓存，跳过下载"
           } else {
-            $url = 'https://dl.google.com/android/repository/commandlinetools-win-13114758_latest.zip'
+            $url = $null
+            try {
+              [xml]$xml = (Invoke-WebRequest -Uri 'https://dl.google.com/android/repository/repository2-4.xml' -TimeoutSec 120).Content
+              $pkg = $xml.sdkRepository.remotePackage | Where-Object { $_.path -eq 'cmdline-tools;latest' }
+              $url = ($pkg.archives.archive | Where-Object { $_.'host-os' -eq 'windows' } | Select-Object -First 1).complete.url
+            } catch {
+              "解析仓库索引失败: $($_.Exception.Message)"
+            }
+            if (-not $url) {
+              $url = 'https://dl.google.com/android/repository/commandlinetools-win-13114758_latest.zip'
+              "回退到固定版本: $url"
+            } else {
+              "使用仓库索引里的最新 cmdline-tools: $url"
+            }
+
             $zip = Join-Path $env:RUNNER_TEMP 'cmdline-tools.zip'
             Invoke-WebRequest -Uri $url -OutFile $zip
             "cmdline-tools 下载完成: {0:N1} MB" -f ((Get-Item $zip).Length / 1MB)
@@ -80,9 +97,18 @@ jobs:
           "ANDROID_HOME=$sdk" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "ANDROID_SDK_ROOT=$sdk" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
-          & $sdkmanager --sdk_root=$sdk 'platform-tools' 'platforms;android-37' 'build-tools;37.0.0' 2>&1 |
-            Select-Object -Last 10
-          if ($LASTEXITCODE -ne 0) { throw "sdkmanager 安装组件失败: exit=$LASTEXITCODE" }
+          "--- 仓库索引里可见的 platforms / build-tools ---"
+          & $sdkmanager --sdk_root=$sdk --list 2>&1 |
+            Select-String -Pattern 'platforms;android-3\d|build-tools;3\d' |
+            Select-Object -First 20 | ForEach-Object { $_.Line }
+
+          # 逐个装：某个包名不存在不算致命，留给 AGP 按 compileSdk 自己解析下载。
+          foreach ($p in @('platform-tools', 'platforms;android-37', 'build-tools;37.0.0')) {
+            & $sdkmanager --sdk_root=$sdk $p 2>&1 | Select-Object -Last 3
+            if ($LASTEXITCODE -ne 0) {
+              "WARN: 直接安装 $p 失败（exit=$LASTEXITCODE），交给 AGP 自动下载"
+            }
+          }
 
           Get-ChildItem $sdk | Select-Object Name | Format-Table -AutoSize | Out-String | Write-Host
 
