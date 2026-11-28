@@ -132,6 +132,114 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: 编译 ARM64 sqliteJni.dll
+        # androidx.sqlite:sqlite-bundled 只带 x64 的 sqliteJni.dll，WoA 无法加载。
+        # 这里用官方 SQLite amalgamation + androidx 自己的 JNI 绑定源码，
+        # 在 runner 上原生编译（cl.exe 走 arm64 工具链），产物是原生 ARM64 DLL。
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'sqlite-native'
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+
+          # 1) SQLite amalgamation：3.50.1，与 sqlite-bundled 2.6.2 内部捆绑的版本一致
+          $sqliteVer = '3500100'
+          $zip = Join-Path $work "sqlite-amalgamation-$sqliteVer.zip"
+          if (-not (Test-Path $zip)) {
+            Invoke-WebRequest -Uri "https://www.sqlite.org/2025/sqlite-amalgamation-$sqliteVer.zip" `
+              -OutFile $zip -TimeoutSec 180
+          }
+          $src = Join-Path $work "sqlite-amalgamation-$sqliteVer"
+          if (-not (Test-Path $src)) { Expand-Archive -Path $zip -DestinationPath $work -Force }
+          "SQLite 源码目录: $src"
+
+          # 2) JNI 绑定源码：钉死 commit，避免上游以后改动导致静默不兼容
+          $cppCommit = '58fa83534ba68a3d3f2abf50001bdd9a593ef865'
+          $cpp = Join-Path $work 'sqlite_bindings.cpp'
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/androidx/androidx/$cppCommit/sqlite/sqlite-bundled/src/jvmAndAndroidMain/jni/sqlite_bindings.cpp" `
+            -OutFile $cpp -TimeoutSec 180
+          if ((Get-Item $cpp).Length -lt 10000) {
+            throw "sqlite_bindings.cpp 下载异常，只有 $((Get-Item $cpp).Length) 字节"
+          }
+          "JNI 绑定源码: $((Get-Item $cpp).Length) 字节"
+
+          # 3) 编译参数必须与 androidx 一致，否则数据库行为会和上游不同
+          #    见 androidx/sqlite/sqlite-bundled/build.gradle 的 SQLITE_COMPILE_FLAGS
+          $defines = @(
+            '/DHAVE_USLEEP=1',
+            '/DSQLITE_DEFAULT_AUTOVACUUM=1',
+            '/DSQLITE_DEFAULT_MEMSTATUS=0',
+            '/DSQLITE_DEFAULT_WAL_SYNCHRONOUS=1',
+            '/DSQLITE_ENABLE_COLUMN_METADATA',
+            '/DSQLITE_ENABLE_FTS3',
+            '/DSQLITE_ENABLE_FTS3_PARENTHESIS',
+            '/DSQLITE_ENABLE_FTS4',
+            '/DSQLITE_ENABLE_FTS5',
+            '/DSQLITE_ENABLE_JSON1',
+            '/DSQLITE_ENABLE_MATH_FUNCTIONS',
+            '/DSQLITE_ENABLE_NORMALIZE',
+            '/DSQLITE_ENABLE_RTREE',
+            '/DSQLITE_ENABLE_STAT4',
+            '/DSQLITE_HAVE_ISNAN',
+            '/DSQLITE_OMIT_BUILTIN_TEST',
+            '/DSQLITE_OMIT_DEPRECATED',
+            '/DSQLITE_OMIT_PROGRESS_CALLBACK',
+            '/DSQLITE_OMIT_SHARED_CACHE',
+            '/DSQLITE_SECURE_DELETE',
+            '/DSQLITE_TEMP_STORE=3',
+            '/DSQLITE_THREADSAFE=2'
+          )
+
+          # 4) 定位 MSVC 工具链
+          $vcvarsall = Get-ChildItem -Path @(
+            'C:\Program Files\Microsoft Visual Studio\*\*\VC\Auxiliary\Build\vcvarsall.bat',
+            'C:\Program Files (x86)\Microsoft Visual Studio\*\*\VC\Auxiliary\Build\vcvarsall.bat'
+          ) -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $vcvarsall) { throw '找不到 vcvarsall.bat，无法定位 MSVC 工具链' }
+          "vcvarsall: $($vcvarsall.FullName)"
+
+          $clArgs = @('/nologo', '/LD', '/O2', '/MT', '/EHsc', '/D_CRT_SECURE_NO_WARNINGS') +
+            $defines +
+            @(
+              "-I`"$src`"",
+              "-I`"$env:JAVA_HOME\include`"",
+              "-I`"$env:JAVA_HOME\include\win32`"",
+              "/Fe:`"$work\sqliteJni.dll`"",
+              "`"$cpp`"",
+              "`"$src\sqlite3.c`""
+            )
+
+          $cmdFile = Join-Path $work 'build-sqlite.cmd'
+          Set-Content -Path $cmdFile -Encoding ascii -Value @(
+            '@echo off',
+            "call `"$($vcvarsall.FullName)`" arm64",
+            'if errorlevel 1 exit /b 1',
+            "cl $($clArgs -join ' ')"
+          )
+          Push-Location $work
+          try {
+            cmd /c $cmdFile
+            $buildExit = $LASTEXITCODE
+          } finally { Pop-Location }
+          if ($buildExit -ne 0) { throw "cl.exe 编译失败: exit=$buildExit" }
+
+          $out = Join-Path $work 'sqliteJni.dll'
+          if (-not (Test-Path $out)) { throw '没有产出 sqliteJni.dll' }
+          "sqliteJni.dll 大小: {0:N0} KB" -f ((Get-Item $out).Length / 1KB)
+
+          # 5) 结构校验：Machine 必须是 0xAA64
+          $fs = [System.IO.File]::OpenRead($out)
+          try {
+            $br = [System.IO.BinaryReader]::new($fs)
+            $fs.Position = 0x3C
+            $peOffset = $br.ReadInt32()
+            $fs.Position = $peOffset
+            $sig = $br.ReadUInt32()
+            if ($sig -ne 0x00004550) { throw 'sqliteJni.dll 不是 PE 文件' }
+            $machine = $br.ReadUInt16()
+          } finally { $fs.Dispose() }
+          "PE Machine = 0x{0:X4}" -f $machine
+          if ($machine -ne 0xAA64) { throw "sqliteJni.dll 不是 ARM64（Machine=0x$('{0:X4}' -f $machine)）" }
+
       - name: 解析版本名
         run: |
           $v = '${{ inputs.version }}'
@@ -177,6 +285,56 @@ jobs:
             if ($machine -ne 0xAA64) { $failed = $true }
           }
           if ($failed) { throw '有原生库不是 ARM64，产物会混入 x64 模拟' }
+
+      - name: 安装 sqliteJni.dll 到应用运行时并冒烟验证
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = 'composeApp/build/compose/binaries/main-release/app/Pixiv-MultiPlatform'
+          $runtimeBin = Join-Path $app 'runtime\bin'
+          if (-not (Test-Path $runtimeBin)) {
+            "app 目录内容："
+            Get-ChildItem $app | Select-Object Name, Mode | Format-Table -AutoSize | Out-String | Write-Host
+            Get-ChildItem $app -Recurse -Directory -Depth 2 |
+              Select-Object -First 30 FullName | Out-String | Write-Host
+            throw "找不到运行时目录: $runtimeBin（jpackage 布局变了？按上面列出的结构再定位）"
+          }
+
+          # androidx 的加载顺序里有一条是 java.home/bin/sqliteJni.dll，
+          # 便携版的 java.home 就是 app/runtime，所以放这里即可，源码零改动。
+          $dll = Join-Path $env:RUNNER_TEMP 'sqlite-native\sqliteJni.dll'
+          Copy-Item $dll (Join-Path $runtimeBin 'sqliteJni.dll') -Force
+          "已安装: $runtimeBin\sqliteJni.dll"
+
+          # 用应用自带的 java + 应用自己的 jar 真正加载一次：
+          # JNI_OnLoad 会在这里把原生方法注册到 androidx 的类上，注册失败会抛错。
+          $javaSrc = Join-Path $env:RUNNER_TEMP 'SqliteSmoke.java'
+          @'
+          public class SqliteSmoke {
+              public static void main(String[] args) throws Exception {
+                  String home = System.getProperty("java.home");
+                  java.io.File dll = new java.io.File(home, "bin/sqliteJni.dll");
+                  System.out.println("java.home = " + home);
+                  System.out.println("native    = " + dll + " (exists=" + dll.exists() + ")");
+                  if (!dll.exists()) {
+                      throw new IllegalStateException("sqliteJni.dll 不在 java.home/bin 下");
+                  }
+                  System.load(dll.getCanonicalPath());
+                  System.out.println("OK: System.load 成功，JNI_OnLoad 已完成原生方法注册");
+              }
+          }
+          '@ | Set-Content -Path $javaSrc -Encoding utf8
+
+          $cp = (Get-ChildItem $app -Recurse -Filter *.jar | ForEach-Object FullName) -join ';'
+          "classpath 条目数: $(($cp -split ';').Count)"
+
+          # 先编译再运行（比单文件源码模式更可预测，类加载器路径更接近真实启动）
+          $classes = Join-Path $env:RUNNER_TEMP 'sqlite-smoke-classes'
+          New-Item -ItemType Directory -Force -Path $classes | Out-Null
+          & (Join-Path $env:JAVA_HOME 'bin\javac.exe') -cp $cp -d $classes $javaSrc
+          if ($LASTEXITCODE -ne 0) { throw '冒烟测试的 javac 编译失败' }
+
+          & (Join-Path $runtimeBin 'java.exe') -cp "$classes;$cp" SqliteSmoke
+          if ($LASTEXITCODE -ne 0) { throw "sqliteJni.dll 加载失败，不产出 zip" }
 
       - name: 打包 windows-arm64.zip
         run: |
