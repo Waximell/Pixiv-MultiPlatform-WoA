@@ -289,7 +289,8 @@ jobs:
       - name: 安装 sqliteJni.dll 到应用运行时并冒烟验证
         run: |
           $ErrorActionPreference = 'Stop'
-          $app = 'composeApp/build/compose/binaries/main-release/app/Pixiv-MultiPlatform'
+          # 一律用绝对路径：相对路径传给 & 时 PowerShell 会当成命令名去自动加载模块
+          $app = (Resolve-Path 'composeApp/build/compose/binaries/main-release/app/Pixiv-MultiPlatform').Path
           $runtimeBin = Join-Path $app 'runtime\bin'
           if (-not (Test-Path $runtimeBin)) {
             "app 目录内容："
@@ -298,6 +299,14 @@ jobs:
               Select-Object -First 30 FullName | Out-String | Write-Host
             throw "找不到运行时目录: $runtimeBin（jpackage 布局变了？按上面列出的结构再定位）"
           }
+          $javaExe = Join-Path $runtimeBin 'java.exe'
+          if (-not (Test-Path $javaExe)) {
+            "runtime\bin 内容："
+            Get-ChildItem $runtimeBin | Select-Object Name | Out-String -Width 200 | Write-Host
+            $found = Get-ChildItem $app -Recurse -Filter java.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($found) { $javaExe = $found.FullName } else { throw "找不到 java.exe: $javaExe" }
+          }
+          "使用 java: $javaExe"
 
           # androidx 的加载顺序里有一条是 java.home/bin/sqliteJni.dll，
           # 便携版的 java.home 就是 app/runtime，所以放这里即可，源码零改动。
@@ -324,8 +333,15 @@ jobs:
           }
           '@ | Set-Content -Path $javaSrc -Encoding utf8
 
-          $cp = (Get-ChildItem $app -Recurse -Filter *.jar | ForEach-Object FullName) -join ';'
-          "classpath 条目数: $(($cp -split ';').Count)"
+          $jarItems = Get-ChildItem $app -Recurse -Filter *.jar | ForEach-Object FullName
+          $cp = $jarItems -join ';'
+          "classpath 条目数: $($jarItems.Count)"
+          if ($jarItems.Count -lt 2) {
+            "app 目录结构："
+            Get-ChildItem $app -Recurse -Directory -Depth 3 | Select-Object FullName |
+              Out-String -Width 300 | Write-Host
+            throw "应用 jar 没找到，无法验证 JNI 注册"
+          }
 
           # 先编译再运行（比单文件源码模式更可预测，类加载器路径更接近真实启动）
           $classes = Join-Path $env:RUNNER_TEMP 'sqlite-smoke-classes'
@@ -333,7 +349,7 @@ jobs:
           & (Join-Path $env:JAVA_HOME 'bin\javac.exe') -cp $cp -d $classes $javaSrc
           if ($LASTEXITCODE -ne 0) { throw '冒烟测试的 javac 编译失败' }
 
-          & (Join-Path $runtimeBin 'java.exe') -cp "$classes;$cp" SqliteSmoke
+          & $javaExe -cp "$classes;$cp" SqliteSmoke
           if ($LASTEXITCODE -ne 0) { throw "sqliteJni.dll 加载失败，不产出 zip" }
 
       - name: 打包 windows-arm64.zip
